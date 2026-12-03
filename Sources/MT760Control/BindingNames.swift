@@ -23,16 +23,22 @@ enum BindingNames {
     static let dpi: [BindingChoice<UInt8>] = [
         .init(1, "DPI+"), .init(2, "DPI−"), .init(3, "DPI 循环"),
     ]
-    static let keys: [BindingChoice<UInt8>] = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ").enumerated().map {
-        BindingChoice(UInt8(4 + $0.offset), String($0.element))
-    } + Array("1234567890").enumerated().map {
-        BindingChoice(UInt8(30 + $0.offset), String($0.element))
-    } + [
-        .init(40, "回车"), .init(41, "Esc"), .init(42, "退格"), .init(43, "Tab"), .init(44, "空格"),
-        .init(73, "Insert"), .init(74, "Home"), .init(75, "Page Up"), .init(76, "Delete"),
-        .init(77, "End"), .init(78, "Page Down"), .init(79, "→"), .init(80, "←"),
-        .init(81, "↓"), .init(82, "↑"),
-    ] + (1...12).map { BindingChoice(UInt8(57 + $0), "F\($0)") }
+    static let keys: [BindingChoice<UInt8>] = {
+        let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".enumerated().map {
+            BindingChoice(UInt8(4 + $0.offset), String($0.element))
+        }
+        let digits = "1234567890".enumerated().map {
+            BindingChoice(UInt8(30 + $0.offset), String($0.element))
+        }
+        let specialKeys: [BindingChoice<UInt8>] = [
+            .init(40, "回车"), .init(41, "Esc"), .init(42, "退格"), .init(43, "Tab"), .init(44, "空格"),
+            .init(73, "Insert"), .init(74, "Home"), .init(75, "Page Up"), .init(76, "Delete"),
+            .init(77, "End"), .init(78, "Page Down"), .init(79, "→"), .init(80, "←"),
+            .init(81, "↓"), .init(82, "↑"),
+        ]
+        let functionKeys = (1...12).map { BindingChoice(UInt8(57 + $0), "F\($0)") }
+        return letters + digits + specialKeys + functionKeys
+    }()
 
     static let modifiers: [BindingChoice<UInt8>] = [
         .init(1, "Control"), .init(2, "Shift"), .init(4, "Option"), .init(8, "Command"),
