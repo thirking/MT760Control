@@ -25,7 +25,6 @@ enum Entry {
             let bindings = zip(PhysicalKey.allCases, snapshot.bindings).map { key, binding in
                 "  \(key.name)　\(BindingNames.description(binding))"
             }
-            let featureOffset = snapshot.featureHasID ? 1 : 0
             var lines = [
                 "Rapoo MT760 · \(snapshot.connection.name)",
                 "鼠标固件　\(snapshot.mouseFirmware)",
@@ -37,7 +36,7 @@ enum Entry {
                 "  \(gears)",
                 "按键映射",
             ] + bindings + [
-                "IOKit　Output 0xBA 32 字节（含报告 ID），Feature 0x08 \(snapshot.featureLength) 字节（ACK 偏移 \(featureOffset)）",
+                "IOKit　Output 0xBA 32 字节（含报告 ID），Input 0xBA（ACK 偏移 0）",
             ]
             print(lines.joined(separator: "\n"))
         } catch {

@@ -10,8 +10,6 @@ struct DeviceSnapshot: Sendable {
     var polling: PollingSettings
     var dpi: DPISettings
     var bindings: [KeyBinding]
-    let featureLength: Int
-    let featureHasID: Bool
 }
 
 enum HIDError: LocalizedError {
@@ -55,8 +53,6 @@ final class HIDTransport: @unchecked Sendable {
     private var device: IOHIDDevice?
     private var session: UUID?
     private var connection: Connection?
-    private var featureLength = 0
-    private var featureHasID = false
     private var listening = false
 
     deinit { close() }
@@ -203,13 +199,10 @@ final class HIDTransport: @unchecked Sendable {
         let receiver = connection == .wireless ? try Reply.firmware(exchange(.receiverFirmware)) : nil
         let polling = try PollingSettings(bytes: read(PollingSettings.address, PollingSettings.readCount))
         let dpi = try DPISettings(bytes: read(DPISettings.listAddress, DPISettings.readCount))
-        let first = try read(PhysicalKey.left.address, 16)
-        let second = try read(PhysicalKey.dpi.address, 16)
-        let third = try read(PhysicalKey.scrollRight.address, 12)
+        let keys = try PhysicalKey.readAddresses.flatMap { try read($0, PhysicalKey.readBlockSize) }
         return try DeviceSnapshot(
             session: session, connection: connection, mouseFirmware: mouse, receiverFirmware: receiver,
-            polling: polling, dpi: dpi, bindings: PhysicalKey.decodeBindings(first + second + third),
-            featureLength: featureLength, featureHasID: featureHasID
+            polling: polling, dpi: dpi, bindings: PhysicalKey.decodeBindings(keys)
         )
     }
 
@@ -223,7 +216,7 @@ final class HIDTransport: @unchecked Sendable {
 
     private func exchange(_ command: Command) throws -> [UInt8] {
         guard let device, let connection else { throw HIDError.disconnected }
-        let output = [Command.outputID] + (try command.payload(for: connection))
+        let output = try command.outputReport(for: connection)
         let wireless = connection == .wireless
         let deadline = DispatchTime.now().uptimeNanoseconds + (wireless ? 2_500_000_000 : 1_000_000_000)
 
@@ -248,7 +241,7 @@ final class HIDTransport: @unchecked Sendable {
                 try pause(wireless ? 100 + 50 * attempt : 5)
                 let busyRetries = wireless ? 1 : 8
                 for poll in 0...busyRetries {
-                    let reply = try readFeature(device)
+                    let reply = try readReply(device)
                     try checkDeadline()
                     do {
                         try Reply.checkACK(reply)
@@ -269,14 +262,12 @@ final class HIDTransport: @unchecked Sendable {
         throw lastError
     }
 
-    private func readFeature(_ device: IOHIDDevice) throws -> [UInt8] {
-        var bytes = [UInt8](repeating: 0, count: 64)
+    private func readReply(_ device: IOHIDDevice) throws -> [UInt8] {
+        var bytes = [UInt8](repeating: 0, count: Reply.bufferSize)
         var length = bytes.count
-        let result = IOHIDDeviceGetReport(device, kIOHIDReportTypeFeature, Int(Command.featureID), &bytes, &length)
-        guard result == kIOReturnSuccess else { throw HIDError.access("读取 Feature Report 0x08", result) }
+        let result = IOHIDDeviceGetReport(device, kIOHIDReportTypeInput, Int(Reply.inputID), &bytes, &length)
+        guard result == kIOReturnSuccess else { throw HIDError.access("读取 Input Report 0xBA", result) }
         guard (1...bytes.count).contains(length) else { throw ProtocolError.invalidLength }
-        featureLength = length
-        featureHasID = bytes[0] == Command.featureID
-        return Array(bytes[(featureHasID ? 1 : 0)..<length])
+        return Array(bytes.prefix(length))
     }
 }

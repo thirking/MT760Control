@@ -9,6 +9,12 @@ final class MT760ProtocolTests: XCTestCase {
         XCTAssertThrowsError(try Command.receiverFirmware.payload(for: .wired))
     }
 
+    func testOutputReportIncludesIDBeforePaddedPayload() throws {
+        XCTAssertEqual(try Command.mouseFirmware.outputReport(for: .wireless), [0xBA] + padded([0xA5, 0xA3]))
+        XCTAssertEqual(try Command.receiverFirmware.outputReport(for: .wireless), [0xBA] + padded([0xB0]))
+        XCTAssertEqual(try Command.mouseFirmware.outputReport(for: .wired), [0xBA] + padded([0xFF, 0xA3]))
+    }
+
     func testEEPROMCommandsEncodeLittleEndianAddressAndLength() throws {
         let read = Command.read(address: 0x12_34_56_78, count: 8)
         let write = Command.write(address: 0x12_34_56_78, data: [0xFA, 0xCE])
@@ -147,6 +153,28 @@ final class MT760ProtocolTests: XCTestCase {
             XCTAssertEqual(try binding.encoding(), bytes)
         }
         XCTAssertThrowsError(try PhysicalKey.decodeBindings([7, 0, 0, 0]))
+    }
+
+    func testCapturedInputReportsDecodeElevenBindingsFromTwoEEPROMBlocks() throws {
+        let first: [UInt8] = [
+            1, 0, 0, 0, 3, 0, 1, 0, 3, 0, 4, 0, 3, 0, 2, 0,
+            2, 0, 8, 0x0F, 8, 0, 3, 0, 3, 0, 0x10, 0,
+        ]
+        let second: [UInt8] = [
+            1, 0, 0, 0, 3, 0, 8, 0, 12, 0, 1, 0, 12, 0, 2, 0,
+            11, 0, 1, 0, 11, 0, 2, 0, 255, 255, 255, 255,
+        ]
+        XCTAssertEqual(PhysicalKey.readAddresses, [1536, 1560])
+        XCTAssertEqual(PhysicalKey.readBlockSize, 24)
+        let bytes = try [first, second].flatMap { try Reply.eeprom($0, count: PhysicalKey.readBlockSize) }
+        let bindings = try PhysicalKey.decodeBindings(bytes)
+        XCTAssertEqual(bindings, [
+            .mouse(buttons: 1, doubleClick: false), .mouse(buttons: 4, doubleClick: false),
+            .mouse(buttons: 2, doubleClick: false), .combo(modifiers: 8, usage: 0x0F),
+            .dpi(3), .mouse(buttons: 16, doubleClick: false), .mouse(buttons: 8, doubleClick: false),
+            .horizontalScroll(1), .horizontalScroll(2), .verticalScroll(1), .verticalScroll(2),
+        ])
+        XCTAssertThrowsError(try PhysicalKey.decodeBindings(Array(bytes.dropLast())))
     }
 
     func testComboRequiresModifierAndNonModifierPrimaryUsage() throws {

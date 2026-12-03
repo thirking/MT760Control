@@ -3,6 +3,9 @@ import Foundation
 public enum PhysicalKey: Int, CaseIterable, Identifiable, Sendable {
     case left, middle, right, diy, dpi, forward, back, scrollLeft, scrollRight, scrollUp, scrollDown
 
+    public static let readBlockSize = 24
+    public static let readAddresses = [PhysicalKey.left.address, PhysicalKey.back.address]
+
     public var id: Int { rawValue }
     public var address: UInt32 { 1536 + UInt32(rawValue * 4) }
 
@@ -23,7 +26,9 @@ public enum PhysicalKey: Int, CaseIterable, Identifiable, Sendable {
     }
 
     public static func decodeBindings(_ bytes: [UInt8]) throws -> [KeyBinding] {
-        guard bytes.count == allCases.count * 4 else { throw ProtocolError.invalidLength }
+        guard bytes.count == allCases.count * 4 || bytes.count == readAddresses.count * readBlockSize else {
+            throw ProtocolError.invalidLength
+        }
         return try allCases.map { key in
             let start = key.rawValue * 4
             return try KeyBinding(bytes: Array(bytes[start..<(start + 4)]))

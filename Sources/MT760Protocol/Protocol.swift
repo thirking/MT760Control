@@ -31,7 +31,11 @@ public enum Command: Sendable {
     case reset
 
     public static let outputID: UInt8 = 0xBA
-    public static let featureID: UInt8 = 0x08
+    public static let payloadSize = 31
+
+    public func outputReport(for connection: Connection) throws -> [UInt8] {
+        [Self.outputID] + (try payload(for: connection))
+    }
 
     public func payload(for connection: Connection) throws -> [UInt8] {
         let prefix = connection.rawValue
@@ -49,7 +53,7 @@ public enum Command: Sendable {
         case .reset:
             bytes = [prefix, 0xAD, 0x52, 0x3D]
         }
-        return bytes + Array(repeating: 0, count: 31 - bytes.count)
+        return bytes + Array(repeating: 0, count: Self.payloadSize - bytes.count)
     }
 
     private static func eepromHeader(_ prefix: UInt8, _ opcode: UInt8, _ address: UInt32, _ count: Int) throws -> [UInt8] {
@@ -60,6 +64,9 @@ public enum Command: Sendable {
 }
 
 public enum Reply {
+    public static let inputID: UInt8 = 0xBA
+    public static let bufferSize = 31
+
     public static func checkACK(_ bytes: [UInt8]) throws {
         switch bytes.first {
         case 0x01: return
