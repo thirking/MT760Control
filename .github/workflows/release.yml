@@ -1,0 +1,61 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: release
+
+jobs:
+  release:
+    runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: swift --version
+      - run: swift test
+      - name: 校验发布版本
+        run: |
+          tag="v$(cat VERSION)"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "标签 $GITHUB_REF_NAME 与 VERSION（$tag）不一致" >&2
+            exit 1
+          fi
+          if tagged_commit=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}") &&
+            [ "$tagged_commit" != "$(git rev-parse HEAD)" ]; then
+            echo "$tag 指向其他提交，请从该标签重新运行或更新 VERSION" >&2
+            exit 1
+          fi
+      - run: ./scripts/package-dmg.sh
+      - run: codesign --verify --deep --strict dist/MT760Control.app
+      - run: hdiutil verify dist/MT760Control-*.dmg
+      - name: 发布安装包
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cat VERSION)
+          tag="v$version"
+          dmg="dist/MT760Control-$version-macos.dmg"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$dmg" "$dmg.sha256" --clobber
+          else
+            notes="$RUNNER_TEMP/release-notes.md"
+            cat > "$notes" <<'NOTES'
+          ## 下载与安装
+
+          - 支持 macOS 14 或更新版本、Apple 芯片和 Intel，以及 Rapoo MT760 的 2.4G 接收器和有线 USB。
+          - 打开 DMG，将 MT760Control 拖入「应用程序」。同名 `.sha256` 文件可用 `shasum -a 256 -c 文件名.sha256` 校验下载。
+          - 应用使用 ad-hoc 签名。首次可右键选择「打开」。如被拦截，尝试打开一次后进入「系统设置 → 隐私与安全性」，选择「仍要打开」。
+          - 在「系统设置 → 隐私与安全性 → 输入监控」中允许 MT760Control，重新打开应用以读取实时电量和 DPI。
+          NOTES
+            gh release create "$tag" "$dmg" "$dmg.sha256" --target "$(git rev-parse HEAD)" \
+              --title "MT760Control $tag" --notes-file "$notes"
+          fi

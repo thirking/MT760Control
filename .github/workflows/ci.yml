@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: swift --version
+      - run: swift test
+      - run: ./scripts/package-dmg.sh
+      - run: codesign --verify --deep --strict dist/MT760Control.app
+      - run: hdiutil verify dist/MT760Control-*.dmg
+      - uses: actions/upload-artifact@v6
+        with:
+          name: MT760Control-macos
+          path: |
+            dist/MT760Control-*.dmg
+            dist/MT760Control-*.dmg.sha256
+          if-no-files-found: error
+          compression-level: 0
