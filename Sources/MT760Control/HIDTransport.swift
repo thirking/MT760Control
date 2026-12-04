@@ -12,9 +12,55 @@ struct DeviceSnapshot: Sendable {
     var bindings: [KeyBinding]
 }
 
-enum HIDError: LocalizedError {
+enum DeviceDiscovery: Sendable {
+    case hardware(DeviceSnapshot)
+    case bluetooth(receiverPresent: Bool, usbProbeDenied: Bool)
+    case idleReceiver
     case disconnected
-    case access(String, IOReturn)
+
+    static let idleReceiverHint = "已检测到 2.4G 接收器，未收到鼠标响应。请确认鼠标已开启并拨至 2.4G 模式，再点击「重新检测」。"
+
+    static func detect(bluetooth: Bool, receiverPresent: Bool,
+                       probe: (Connection) throws -> DeviceSnapshot?) throws -> Self {
+        var usbProbeDenied = false
+        for connection in Connection.allCases {
+            do {
+                if let snapshot = try probe(connection) { return .hardware(snapshot) }
+            } catch HIDError.access(.open, kIOReturnNotPermitted) where bluetooth {
+                usbProbeDenied = true
+            }
+        }
+        if bluetooth { return .bluetooth(receiverPresent: receiverPresent, usbProbeDenied: usbProbeDenied) }
+        return receiverPresent ? .idleReceiver : .disconnected
+    }
+}
+
+enum HIDDeviceKind: Equatable {
+    case usb(Connection)
+    case bluetooth
+
+    init?(vendorID: Int?, productID: Int?, transport: String?, product: String?) {
+        guard vendorID == Connection.vendorID else { return nil }
+        if transport == "USB", let connection = Connection.allCases.first(where: { $0.productID == productID }) {
+            self = .usb(connection)
+        } else if productID == Connection.wired.productID,
+                  transport?.localizedCaseInsensitiveContains("Bluetooth") == true || product == "Rapoo BT Mouse" {
+            self = .bluetooth
+        } else {
+            return nil
+        }
+    }
+}
+
+enum HIDError: LocalizedError {
+    enum Operation: String {
+        case open = "打开 HID 控制接口"
+        case send = "发送 Output Report 0xBA"
+        case receive = "读取 Input Report 0xBA"
+    }
+
+    case disconnected
+    case access(Operation, IOReturn)
     case timeout
 
     var errorDescription: String? {
@@ -22,7 +68,7 @@ enum HIDError: LocalizedError {
         case .disconnected:
             "未找到 Rapoo MT760 控制接口，请检查 USB 连接。"
         case let .access(action, result):
-            "\(action)失败（\(String(format: "0x%08X", result))）。"
+            "\(action.rawValue)失败（\(String(format: "0x%08X", result))）。"
         case .timeout:
             "设备响应超时，请唤醒鼠标后重试。"
         }
@@ -48,6 +94,9 @@ private final class HIDListener {
 
 // The queue owns the device and runs each complete transaction without interleaving.
 final class HIDTransport: @unchecked Sendable {
+    // kUSBHostReturnPipeStalled in IOUSBHostFamilyDefinitions.h is unavailable in Swift.
+    static let usbHostPipeStalled = IOReturn(bitPattern: 0xE0005000)
+
     private let queue = DispatchQueue(label: "MT760Control.hid")
     private let events = DispatchQueue(label: "MT760Control.hid.events")
     private var device: IOHIDDevice?
@@ -62,27 +111,50 @@ final class HIDTransport: @unchecked Sendable {
     }
 
     func refresh(onStatus: (@Sendable (UUID, LiveStatus) -> Void)? = nil,
-                 onRemoval: (@Sendable (UUID) -> Void)? = nil) async throws -> DeviceSnapshot {
+                 onRemoval: (@Sendable (UUID) -> Void)? = nil) async throws -> DeviceDiscovery {
         try await perform {
             self.close()
-            let (device, connection) = try Self.findDevice()
-            let result = IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone))
-            guard result == kIOReturnSuccess else { throw HIDError.access("打开 HID 控制接口", result) }
-            let session = UUID()
-            self.device = device
-            self.connection = connection
-            self.session = session
+            let (interfaces, bluetooth, receiverPresent) = Self.findDevices()
+            return try DeviceDiscovery.detect(bluetooth: bluetooth, receiverPresent: receiverPresent) { connection in
+                guard let device = interfaces[connection] else { return nil }
+                let result = IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone))
+                guard result == kIOReturnSuccess else { throw HIDError.access(.open, result) }
+                let session = UUID()
+                self.device = device
+                self.connection = connection
+                self.session = session
 
-            do {
-                let snapshot = try self.snapshot(session: session, connection: connection)
-                if let onStatus, let onRemoval {
-                    self.listen(device, session: session, onStatus: onStatus, onRemoval: onRemoval)
+                do {
+                    guard let mouse = try Self.queryMouseFirmware(for: connection, bluetooth: bluetooth, read: {
+                        try Reply.firmware(self.exchange(.mouseFirmware))
+                    }) else {
+                        self.close()
+                        return nil
+                    }
+                    let snapshot = try self.snapshot(session: session, connection: connection, mouse: mouse)
+                    if let onStatus, let onRemoval {
+                        self.listen(device, session: session, onStatus: onStatus, onRemoval: onRemoval)
+                    }
+                    return snapshot
+                } catch {
+                    self.close()
+                    throw error
                 }
-                return snapshot
-            } catch {
-                self.close()
-                throw error
             }
+        }
+    }
+
+    static func queryMouseFirmware(for connection: Connection, bluetooth: Bool, read: () throws -> String) throws -> String? {
+        let allowsNoResponse = connection == .wireless || bluetooth
+        do {
+            return try read()
+        } catch let error as ProtocolError where allowsNoResponse &&
+            [.invalidLength, .invalidData, .commandFailed].contains(error) {
+            return nil
+        } catch HIDError.timeout where allowsNoResponse {
+            return nil
+        } catch HIDError.access(.receive, usbHostPipeStalled) where connection == .wireless {
+            return nil
         }
     }
 
@@ -111,6 +183,17 @@ final class HIDTransport: @unchecked Sendable {
         }
     }
 
+    func setActiveGear(_ index: Int, session: UUID) async throws -> DPISettings {
+        try await perform {
+            try self.checkSession(session)
+            var dpi = try DPISettings(bytes: self.read(DPISettings.listAddress, DPISettings.readCount))
+            guard dpi.activeGear != index else { return dpi }
+            try self.write(DPISettings.activeAddress, dpi.activeEncoding(index))
+            dpi.activeGear = index
+            return dpi
+        }
+    }
+
     func setBinding(_ binding: KeyBinding, for key: PhysicalKey, session: UUID) async throws {
         try await perform {
             try self.checkSession(session)
@@ -133,24 +216,37 @@ final class HIDTransport: @unchecked Sendable {
         }
     }
 
-    private static func findDevice() throws -> (IOHIDDevice, Connection) {
+    private static func findDevices() -> (interfaces: [Connection: IOHIDDevice], bluetooth: Bool, receiverPresent: Bool) {
         let manager = IOHIDManagerCreate(kCFAllocatorDefault, 0)
         let matches = Connection.allCases.map { connection in
             [kIOHIDVendorIDKey: Connection.vendorID, kIOHIDProductIDKey: connection.productID]
         }
         IOHIDManagerSetDeviceMatchingMultiple(manager, matches as CFArray)
         let devices = IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> ?? []
-        for connection in Connection.allCases {
-            for device in devices {
-                let productID = IOHIDDeviceGetProperty(device, kIOHIDProductIDKey as CFString) as? Int
-                guard productID == connection.productID else { continue }
+        var interfaces: [Connection: IOHIDDevice] = [:]
+        var bluetooth = false
+        var receiverPresent = false
+        for device in devices {
+            let kind = HIDDeviceKind(
+                vendorID: IOHIDDeviceGetProperty(device, kIOHIDVendorIDKey as CFString) as? Int,
+                productID: IOHIDDeviceGetProperty(device, kIOHIDProductIDKey as CFString) as? Int,
+                transport: IOHIDDeviceGetProperty(device, kIOHIDTransportKey as CFString) as? String,
+                product: IOHIDDeviceGetProperty(device, kIOHIDProductKey as CFString) as? String
+            )
+            switch kind {
+            case .bluetooth:
+                bluetooth = true
+            case .usb(let connection):
+                if connection == .wireless { receiverPresent = true }
                 let pairs = IOHIDDeviceGetProperty(device, kIOHIDDeviceUsagePairsKey as CFString) as? [[String: Int]] ?? []
                 if pairs.contains(where: { $0[kIOHIDDeviceUsagePageKey] == 0xFF00 && $0[kIOHIDDeviceUsageKey] == 0x0E }) {
-                    return (device, connection)
+                    interfaces[connection] = device
                 }
+            case nil:
+                break
             }
         }
-        throw HIDError.disconnected
+        return (interfaces, bluetooth, receiverPresent)
     }
 
     private func listen(_ device: IOHIDDevice, session: UUID,
@@ -194,8 +290,7 @@ final class HIDTransport: @unchecked Sendable {
         guard session == expected else { throw HIDError.disconnected }
     }
 
-    private func snapshot(session: UUID, connection: Connection) throws -> DeviceSnapshot {
-        let mouse = try Reply.firmware(exchange(.mouseFirmware))
+    private func snapshot(session: UUID, connection: Connection, mouse: String) throws -> DeviceSnapshot {
         let receiver = connection == .wireless ? try Reply.firmware(exchange(.receiverFirmware)) : nil
         let polling = try PollingSettings(bytes: read(PollingSettings.address, PollingSettings.readCount))
         let dpi = try DPISettings(bytes: read(DPISettings.listAddress, DPISettings.readCount))
@@ -237,7 +332,7 @@ final class HIDTransport: @unchecked Sendable {
             do {
                 try checkDeadline()
                 let sent = IOHIDDeviceSetReport(device, kIOHIDReportTypeOutput, Int(Command.outputID), output, output.count)
-                guard sent == kIOReturnSuccess else { throw HIDError.access("发送 Output Report 0xBA", sent) }
+                guard sent == kIOReturnSuccess else { throw HIDError.access(.send, sent) }
                 try pause(wireless ? 100 + 50 * attempt : 5)
                 let busyRetries = wireless ? 1 : 8
                 for poll in 0...busyRetries {
@@ -266,7 +361,7 @@ final class HIDTransport: @unchecked Sendable {
         var bytes = [UInt8](repeating: 0, count: Reply.bufferSize)
         var length = bytes.count
         let result = IOHIDDeviceGetReport(device, kIOHIDReportTypeInput, Int(Reply.inputID), &bytes, &length)
-        guard result == kIOReturnSuccess else { throw HIDError.access("读取 Input Report 0xBA", result) }
+        guard result == kIOReturnSuccess else { throw HIDError.access(.receive, result) }
         guard (1...bytes.count).contains(length) else { throw ProtocolError.invalidLength }
         return Array(bytes.prefix(length))
     }

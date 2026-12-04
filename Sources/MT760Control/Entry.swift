@@ -1,6 +1,5 @@
-import Foundation
+import AppKit
 import MT760Protocol
-import SwiftUI
 
 @main
 enum Entry {
@@ -9,13 +8,33 @@ enum Entry {
         if CommandLine.arguments.contains("--probe") {
             await probe()
         } else {
-            MT760App.main()
+            let app = NSApplication.shared
+            let delegate = AppDelegate()
+            app.delegate = delegate
+            withExtendedLifetime(delegate) { app.run() }
         }
     }
 
     private static func probe() async {
         do {
-            let snapshot = try await HIDTransport().refresh()
+            let snapshot: DeviceSnapshot
+            switch try await HIDTransport().refresh() {
+            case .hardware(let device):
+                snapshot = device
+            case .bluetooth(let receiverPresent, let usbProbeDenied):
+                print("Rapoo BT Mouse · 蓝牙已连接")
+                if receiverPresent {
+                    print(usbProbeDenied ? "2.4G 接收器已接入。" : "2.4G 接收器已接入，未收到鼠标响应。")
+                }
+                if usbProbeDenied { print("读取硬件设置前，请授予「输入监控」权限。") }
+                print("可直接调节系统鼠标。板载设置需通过 2.4G 接收器或有线 USB 读写。")
+                return
+            case .idleReceiver:
+                print(DeviceDiscovery.idleReceiverHint)
+                return
+            case .disconnected:
+                throw HIDError.disconnected
+            }
             let wired = snapshot.polling.wired?.label ?? "未知（\(snapshot.polling.wiredCode)）"
             let wireless = snapshot.polling.wireless?.label ?? "未知（\(snapshot.polling.wirelessCode)）"
             let gears = snapshot.dpi.gears.enumerated().map { index, dpi in
@@ -47,15 +66,5 @@ enum Entry {
             FileHandle.standardError.write(Data(message.utf8))
             exit(EXIT_FAILURE)
         }
-    }
-}
-
-struct MT760App: App {
-    var body: some Scene {
-        Window("MT760Control", id: "main") {
-            ContentView()
-        }
-        .defaultSize(width: 560, height: 680)
-        .windowResizability(.contentMinSize)
     }
 }

@@ -12,5 +12,6 @@ let package = Package(
         .target(name: "MT760Protocol"),
         .executableTarget(name: "MT760Control", dependencies: ["MT760Protocol"]),
         .testTarget(name: "MT760ProtocolTests", dependencies: ["MT760Protocol"]),
+        .testTarget(name: "MT760ControlTests", dependencies: ["MT760Control"]),
     ]
 )

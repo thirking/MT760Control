@@ -48,14 +48,14 @@ jobs:
             gh release upload "$tag" "$dmg" "$dmg.sha256" --clobber
           else
             notes="$RUNNER_TEMP/release-notes.md"
-            cat > "$notes" <<'NOTES'
-          ## 下载与安装
-
-          - 支持 macOS 14 或更新版本、Apple 芯片和 Intel，以及 Rapoo MT760 的 2.4G 接收器和有线 USB。
-          - 打开 DMG，将 MT760Control 拖入「应用程序」。同名 `.sha256` 文件可用 `shasum -a 256 -c 文件名.sha256` 校验下载。
-          - 应用使用 ad-hoc 签名。首次可右键选择「打开」。如被拦截，尝试打开一次后进入「系统设置 → 隐私与安全性」，选择「仍要打开」。
-          - 在「系统设置 → 隐私与安全性 → 输入监控」中允许 MT760Control，重新打开应用以读取实时电量和 DPI。
-          NOTES
+            printf '%s\n' '## 下载与安装' '' \
+              '- 支持 macOS 14 或更新版本、Apple 芯片和 Intel。' \
+              '- 蓝牙直连支持系统鼠标调节。有线 USB 和 2.4G 接收器还支持硬件配置。' \
+              '- 打开 DMG，将 MT760Control 拖入「应用程序」。' \
+              "- 将 DMG 和同名 \`.sha256\` 文件放在同一目录，运行 \`shasum -a 256 -c ${dmg##*/}.sha256\`。" \
+              '- 应用使用 ad-hoc 签名。如系统拦截，请参照仓库 README 中的安装说明。' \
+              '- 在「系统设置 → 隐私与安全性 → 输入监控」中允许 MT760Control，重新打开应用以读取实时电量和 DPI。' \
+              > "$notes"
             gh release create "$tag" "$dmg" "$dmg.sha256" --target "$(git rev-parse HEAD)" \
               --title "MT760Control $tag" --notes-file "$notes"
           fi

@@ -9,17 +9,27 @@ final class ControlModel {
     private var pendingStatus: (UUID, LiveStatus)?
     private var removedSession: UUID?
 
-    private(set) var snapshot: DeviceSnapshot?
+    private(set) var discovery: DeviceDiscovery = .disconnected
     private(set) var liveStatus: LiveStatus?
     private(set) var hasInputMonitoring = HIDTransport.inputMonitoringGranted
     private(set) var busy = false
     private(set) var error: String?
     var draft: DPISettings?
 
+    var snapshot: DeviceSnapshot? {
+        guard case .hardware(let snapshot) = discovery else { return nil }
+        return snapshot
+    }
+
+    var batteryLabel: String {
+        guard let status = liveStatus else { return "等待上报" }
+        return status.batteryPercent.map { "\($0)%" } ?? "电量不可用"
+    }
+
     func checkPermission() async {
         let wasGranted = hasInputMonitoring
         hasInputMonitoring = HIDTransport.inputMonitoringGranted
-        if !wasGranted && hasInputMonitoring { await refresh() }
+        if snapshot == nil || (!wasGranted && hasInputMonitoring) { await refresh() }
     }
 
     func refresh() async {
@@ -32,7 +42,7 @@ final class ControlModel {
         guard let snapshot, snapshot.polling.rate(for: snapshot.connection) != rate else { return }
         await perform {
             let polling = try await self.transport.setPolling(rate, session: snapshot.session)
-            self.snapshot?.polling = polling
+            self.updateSnapshot { $0.polling = polling }
         }
     }
 
@@ -40,8 +50,18 @@ final class ControlModel {
         guard let snapshot, let draft else { return }
         await perform {
             let dpi = try await self.transport.setDPI(draft, session: snapshot.session)
-            self.snapshot?.dpi = dpi
-            self.draft = dpi
+            if self.updateSnapshot({ $0.dpi = dpi }) { self.draft = dpi }
+        }
+    }
+
+    func setActiveGear(_ index: Int) async {
+        guard let snapshot else { return }
+        await perform {
+            let dpi = try await self.transport.setActiveGear(index, session: snapshot.session)
+            guard self.updateSnapshot({ $0.dpi = dpi }) else { return }
+            if let draft, draft.activeGear == snapshot.dpi.activeGear, index < draft.enabledCount {
+                self.draft?.activeGear = index
+            }
         }
     }
 
@@ -49,7 +69,7 @@ final class ControlModel {
         guard snapshot?.session == session else { return false }
         return await perform {
             try await self.transport.setBinding(binding, for: key, session: session)
-            self.snapshot?.bindings[key.rawValue] = binding
+            self.updateSnapshot { $0.bindings[key.rawValue] = binding }
         }
     }
 
@@ -63,36 +83,56 @@ final class ControlModel {
 
     private func load() async throws {
         hasInputMonitoring = HIDTransport.inputMonitoringGranted
-        snapshot = nil
+        if snapshot != nil { discovery = .disconnected }
         draft = nil
         liveStatus = nil
         pendingStatus = nil
         removedSession = nil
-        let updated = try await transport.refresh(onStatus: { [weak self] session, status in
-            Task { @MainActor in
-                guard let self else { return }
-                if self.snapshot?.session == session {
-                    self.liveStatus = status
-                } else if self.snapshot == nil {
-                    self.pendingStatus = (session, status)
+        let updated: DeviceDiscovery
+        do {
+            updated = try await transport.refresh(onStatus: { [weak self] session, status in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if self.snapshot?.session == session {
+                        self.liveStatus = status
+                    } else if self.snapshot == nil {
+                        self.pendingStatus = (session, status)
+                    }
                 }
-            }
-        }, onRemoval: { [weak self] session in
-            Task { @MainActor in
-                guard let self else { return }
-                self.removedSession = session
-                if self.snapshot?.session == session {
-                    self.snapshot = nil
-                    self.draft = nil
-                    self.liveStatus = nil
+            }, onRemoval: { [weak self] session in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.removedSession = session
+                    if self.snapshot?.session == session {
+                        self.discovery = .disconnected
+                        self.draft = nil
+                        self.liveStatus = nil
+                        await self.refresh()
+                    }
                 }
+            })
+        } catch {
+            discovery = .disconnected
+            throw error
+        }
+        defer { pendingStatus = nil }
+        if case .hardware(let snapshot) = updated {
+            guard removedSession != snapshot.session else {
+                discovery = .disconnected
+                return
             }
-        })
-        guard removedSession != updated.session else { throw HIDError.disconnected }
-        snapshot = updated
-        draft = updated.dpi
-        if let (session, status) = pendingStatus, session == updated.session { liveStatus = status }
-        pendingStatus = nil
+            draft = snapshot.dpi
+            if let (session, status) = pendingStatus, session == snapshot.session { liveStatus = status }
+        }
+        discovery = updated
+    }
+
+    @discardableResult
+    private func updateSnapshot(_ update: (inout DeviceSnapshot) -> Void) -> Bool {
+        guard var snapshot else { return false }
+        update(&snapshot)
+        discovery = .hardware(snapshot)
+        return true
     }
 
     @discardableResult

@@ -3,47 +3,42 @@ import MT760Protocol
 import SwiftUI
 
 struct ContentView: View {
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var model = ControlModel()
+    private enum Tab { case systemMouse, performance, keyMappings }
+
+    let model: ControlModel
+    let systemMouse: SystemMouseModel
+    @State private var tab = Tab.systemMouse
     @State private var editingKey: PhysicalKey?
     @State private var confirmingReset = false
 
     var body: some View {
         VStack(spacing: 0) {
             statusBar
-            if !model.hasInputMonitoring { permissionBanner }
+            if !model.hasInputMonitoring, model.snapshot != nil || model.error != nil { permissionBanner }
             if let error = model.error { errorBanner(error) }
 
-            if let snapshot = model.snapshot {
-                TabView {
-                    performance(snapshot)
-                        .tabItem { Label("性能设置", systemImage: "speedometer") }
-                    keyMappings(snapshot)
-                        .tabItem { Label("按键映射", systemImage: "cursorarrow.click.2") }
-                }
-                .padding([.horizontal, .bottom], 14)
-                .padding(.top, 10)
-            } else {
-                VStack(spacing: 12) {
-                    if model.busy {
-                        ProgressView("正在读取 MT760…")
-                    } else {
-                        Image(systemName: "computermouse")
-                            .font(.system(size: 36))
-                            .foregroundStyle(.secondary)
-                        Text("未连接 Rapoo MT760").font(.headline)
-                        Text("连接鼠标或 2.4G 接收器后，点击「刷新」。")
-                            .foregroundStyle(.secondary)
+            TabView(selection: $tab) {
+                ScrollView {
+                    GroupBox {
+                        SystemMouseControls(model: systemMouse, showsPresets: true)
+                            .padding(12)
                     }
+                    .padding(16)
+                    .frame(maxWidth: 520)
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .tabItem { Label("系统鼠标", systemImage: "computermouse") }
+                .tag(Tab.systemMouse)
+                hardwareTab { performance($0) }
+                    .tabItem { Label("性能设置", systemImage: "speedometer") }
+                    .tag(Tab.performance)
+                hardwareTab { keyMappings($0) }
+                    .tabItem { Label("按键映射", systemImage: "cursorarrow.click.2") }
+                    .tag(Tab.keyMappings)
             }
+            .padding(14)
         }
         .frame(minWidth: 540, minHeight: 600)
-        .task { await model.refresh() }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await model.checkPermission() } }
-        }
         .alert("恢复出厂设置？", isPresented: $confirmingReset) {
             Button("取消", role: .cancel) {}
             Button("恢复出厂设置", role: .destructive) { Task { await model.reset() } }
@@ -63,22 +58,73 @@ struct ContentView: View {
         }
     }
 
+    @ViewBuilder
+    private func hardwareTab<Content: View>(content: (DeviceSnapshot) -> Content) -> some View {
+        if let snapshot = model.snapshot {
+            content(snapshot)
+        } else if case .bluetooth(let receiverPresent, let usbProbeDenied) = model.discovery {
+            bluetoothCard(receiverPresent: receiverPresent, usbProbeDenied: usbProbeDenied)
+        } else {
+            VStack(spacing: 12) {
+                if model.busy {
+                    ProgressView("正在读取 MT760…")
+                } else if case .disconnected = model.discovery {
+                    Image(systemName: "computermouse")
+                        .font(.system(size: 36))
+                        .foregroundStyle(.secondary)
+                    Text("硬件设置需要 2.4G 或有线 USB").font(.headline)
+                    Text("接入后点击「重新检测」。")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func bluetoothCard(receiverPresent: Bool, usbProbeDenied: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("当前正通过蓝牙连接 MT760", systemImage: "antenna.radiowaves.left.and.right")
+                .font(.headline)
+                .labelStyle(.titleAndIcon)
+                .foregroundStyle(.blue)
+            Text("回报率、板载 DPI 档位与 11 键映射需通过 2.4G 接收器或有线 USB 读写。已保存到鼠标板载内存的配置在蓝牙模式下依然生效。")
+                .foregroundStyle(.secondary)
+            if receiverPresent {
+                Text("检测到 2.4G 接收器已接入。如需修改硬件参数，将鼠标底部拨至 2.4G 后点击「重新检测」。")
+                    .foregroundStyle(.secondary)
+            }
+            if usbProbeDenied {
+                Text("读取硬件设置前，请在系统设置的「输入监控」中允许 MT760Control。")
+                    .foregroundStyle(.secondary)
+            }
+            HStack(spacing: 10) {
+                Button("前往系统鼠标设置") { tab = .systemMouse }
+                    .buttonStyle(.borderedProminent)
+                Button("重新检测") { Task { await model.refresh() } }
+                    .buttonStyle(.bordered)
+                    .disabled(model.busy)
+            }
+            .padding(.top, 4)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: 440, alignment: .leading)
+        .padding(20)
+        .background(.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+        .padding(.top, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
     private var statusBar: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                let connection = model.snapshot?.connection
-                Label(connection?.name ?? "未连接", systemImage: connection == .wireless ? "antenna.radiowaves.left.and.right" : "cable.connector")
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(connection == nil ? Color.secondary.opacity(0.12) : Color.accentColor.opacity(0.15), in: Capsule())
+                ConnectionBadge(discovery: model.discovery)
 
                 Spacer()
                 if model.busy { ProgressView().controlSize(.small) }
                 Button {
                     Task { await model.refresh() }
                 } label: {
-                    Label("刷新", systemImage: "arrow.clockwise")
+                    Label("重新检测", systemImage: "arrow.clockwise")
                 }
                 .disabled(model.busy)
             }
@@ -87,24 +133,27 @@ struct ContentView: View {
                     Text("鼠标固件 \(snapshot.mouseFirmware)")
                     if let receiver = snapshot.receiverFirmware { Text("接收器固件 \(receiver)") }
                     Spacer(minLength: 0)
-                    Label(batteryLabel, systemImage: "battery.75percent")
-                        .accessibilityLabel("电量 \(batteryLabel)")
+                    Label(model.batteryLabel, systemImage: "battery.75percent")
+                        .accessibilityLabel("电量 \(model.batteryLabel)")
                     if let live = model.liveStatus {
                         Text("实时 DPI \(live.dpi)").monospacedDigit()
                     }
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            } else if case .bluetooth = model.discovery {
+                Text("Rapoo BT Mouse · 可直接调节系统鼠标")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if case .idleReceiver = model.discovery {
+                Text(DeviceDiscovery.idleReceiverHint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(.bar)
-    }
-
-    private var batteryLabel: String {
-        guard let status = model.liveStatus else { return "等待上报" }
-        return status.batteryPercent.map { "\($0)%" } ?? "电量不可用"
     }
 
     private var permissionBanner: some View {
@@ -138,21 +187,7 @@ struct ContentView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 GroupBox("回报率") {
-                    Picker("回报率", selection: Binding<PollingRate?>(
-                        get: { model.snapshot?.polling.rate(for: snapshot.connection) },
-                        set: { rate in
-                            if let rate { Task { await model.setPolling(rate) } }
-                        }
-                    )) {
-                        if snapshot.polling.rate(for: snapshot.connection) == nil {
-                            Text("未知").tag(nil as PollingRate?)
-                        }
-                        ForEach(PollingRate.allCases, id: \.self) { rate in
-                            Text(rate.label).tag(Optional(rate))
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
+                    PollingRatePicker(model: model, snapshot: snapshot)
                 }
                 if let draft = model.draft {
                     dpiSettings(draft, saved: snapshot.dpi)
@@ -262,5 +297,62 @@ struct ContentView: View {
             }
             .padding(.vertical, 4)
         }
+    }
+}
+
+struct ConnectionBadge: View {
+    let discovery: DeviceDiscovery
+
+    var body: some View {
+        let title: String
+        let icon: String
+        let color: Color
+        switch discovery {
+        case .hardware(let snapshot):
+            title = snapshot.connection.name
+            icon = snapshot.connection == .wireless ? "antenna.radiowaves.left.and.right" : "cable.connector"
+            color = .accentColor
+        case .bluetooth:
+            title = "蓝牙已连接"
+            icon = "antenna.radiowaves.left.and.right"
+            color = .blue
+        case .idleReceiver:
+            title = "2.4G 接收器待机"
+            icon = "antenna.radiowaves.left.and.right"
+            color = .secondary
+        case .disconnected:
+            title = "未连接"
+            icon = "computermouse"
+            color = .secondary
+        }
+        return Label(title, systemImage: icon)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(color.opacity(0.13), in: Capsule())
+    }
+}
+
+struct PollingRatePicker: View {
+    let model: ControlModel
+    let snapshot: DeviceSnapshot
+
+    var body: some View {
+        Picker("回报率", selection: Binding<PollingRate?>(
+            get: { model.snapshot?.polling.rate(for: snapshot.connection) },
+            set: { rate in
+                if let rate { Task { await model.setPolling(rate) } }
+            }
+        )) {
+            if snapshot.polling.rate(for: snapshot.connection) == nil {
+                Text("未知").tag(nil as PollingRate?)
+            }
+            ForEach(PollingRate.allCases, id: \.self) { rate in
+                Text(rate.label).tag(Optional(rate))
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
     }
 }
