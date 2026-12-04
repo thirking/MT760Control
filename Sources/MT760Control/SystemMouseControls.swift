@@ -27,7 +27,7 @@ struct SystemMouseControls: View {
 
             Toggle(isOn: Binding(
                 get: { model.settings.pointerAcceleration },
-                set: model.setPointerAcceleration
+                set: { model.setPointerAcceleration($0) }
             )) {
                 Text("指针加速")
                     .frame(maxWidth: .infinity, alignment: .leading)
