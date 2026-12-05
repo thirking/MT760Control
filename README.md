@@ -2,7 +2,7 @@
 
 <img src="assets/icon-preview.png" alt="MT760Control 应用图标" width="128" height="128">
 
-Rapoo MT760 的原生 macOS 配置工具。当前版本为 `0.2.0`，支持 macOS 14 或更新版本、Apple 芯片和 Intel。
+Rapoo MT760 的原生 macOS 配置工具。当前版本为 `0.2.1`，支持 macOS 14 或更新版本、Apple 芯片和 Intel。
 
 - 在主窗口或菜单栏调整 macOS 的跟踪速度、指针加速开关和滚轮速度。蓝牙直连无需接收器，其他 macOS 鼠标也可使用这些调节项。
 - 区分有线 USB、2.4G 无线和蓝牙。蓝牙连接时，即使插着空闲的 2.4G 接收器，也会显示蓝牙状态，并在硬件设置页用浅蓝色提示卡说明如何切换连接。
